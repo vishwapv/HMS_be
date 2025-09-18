@@ -6,15 +6,16 @@ var Profile = require("../models/Profile");
 var ActivityLog = require("../models/ActivityLog");
 const keys = require("../config/keys");
 const sha256 = require('sha256');
+const { buildClaims, signAccessToken, signRefreshToken } = require("../utils/auth");
+const { DEFAULT_ROLE } = require("../config/roles");
 
 
-// Define user signup Module
 exports.register = (body) => {
+  console.log("user in controller :",body)
   return new Promise((resolve, reject) => {
-
     User.findOne({ email: body.email }).then((user) => {
       if (user) {
-        reject({ "error": "Username already exists" });
+        reject({ error: "Username already exists" });
       } else {
         var newUser = new User({
           email: body.email,
@@ -24,15 +25,17 @@ exports.register = (body) => {
         newUser
           .save()
           .then((user) => {
-
+            console.log("userss :",user)
             Profile.findOne({ user_id: user._id, is_active: { $ne: 3 } }).then((profile) => {
-              console.log("profile", profile);
               if (!profile) {
+                // create a profile; if no role provided, fallback to DEFAULT_ROLE
                 var newProfile = new Profile({
                   user_id: user._id,
                   fullname: body.name,
-                  email: body.email
+                  email: body.email,
+                  profile_type: body.role || DEFAULT_ROLE, // <— role set here
                 });
+                console.log("newProfile :",newProfile)
 
                 newProfile
                   .save()
@@ -43,121 +46,82 @@ exports.register = (body) => {
                       { new: true }
                     )
                       .then((user) => {
-                        var payload = {
-                          user_id: user.id,
-                          profile_id: profile._id,
-                          email: user.email,
-                          mobile: user.mobile,
-                          fullname: profile.fullname,
-                          profiles: user.profiles,
-                          profile_id: profile._id,
-                          profile_pic: profile.profile_pic,
-                          acceptTOS: user.acceptTOS,
-                          acceptPP: user.acceptPP
-                        };
-                        // Sign token
-                        jwt.sign(
-                          payload,
-                          keys.secretOrKey,
-                          {
-                            expiresIn: 31556952, // 1 year in seconds //parse from config
-                          },
-                          (err, token) => {
+                        // === ROLE-AWARE TOKENS (+ refresh) ===
+                        const payload = buildClaims(user, profile);
+                        signAccessToken(payload, (err, token) => {
+                          if (err) return reject(err);
+                          signRefreshToken(payload, (err2, refreshToken) => {
+                            if (err2) return reject(err2);
                             return resolve({
-                              token: token,
+                              token,
+                              refreshToken,
+                              role: payload.role,
+                              permissions: payload.permissions,
                             });
-                          }
-                        );
+                          });
+                        });
                       })
-                      .catch((err) => {
-                        return reject(err);
-                      });
+                      .catch((err) => reject(err));
                   })
                   .catch((err) => reject(err));
               } else {
-                //profile exists
-
-                var payload = {
-                  user_id: user.id,
-                  email: profile.email,
-                  mobile: user.mobile,
-                  fullname: profile.fullname,
-                  profiles: user.profiles,
-                  profile_id: profile._id,
-                  profile_pic: profile.profile_pic,
-                  acceptTOS: user.acceptTOS,
-                  acceptPP: user.acceptPP
-                };
-                // Sign token
-                jwt.sign(
-                  payload,
-                  keys.secretOrKey,
-                  {
-                    expiresIn: 31556952, // 1 year in seconds //parse from config
-                  },
-                  (err, token) => {
+                // profile exists
+                const payload = buildClaims(user, profile);
+                console.log("payload :",payload)
+                signAccessToken(payload, (err, token) => {
+                  if (err) return reject(err);
+                  signRefreshToken(payload, (err2, refreshToken) => {
+                    if (err2) return reject(err2);
                     return resolve({
-                      token: token,
+                      token,
+                      refreshToken,
+                      role: payload.role,
+                      permissions: payload.permissions,
                     });
-                  }
-                );
+                  });
+                });
               }
             });
           })
-          .catch(err => reject(err));
+          .catch((err) => reject(err));
       }
     })
-
+    .catch((err) => reject(err));
   });
-}
+};
 
 // Define user login Module
 exports.userLogin = (body) => {
   return new Promise((resolve, reject) => {
-    User.findOne({ email: body.email, password: sha256(body.password) }).then((user) => {
-      console.log("user", user);
-      if (user) {
-        Profile.findOne({ email: body.email, user_id: user._id }).then((profile) => {
-          console.log("Authentication success")
-          var payload = {
-            user_id: user.id,
-            profile_id: profile._id,
-            email: profile.email,
-            mobile: user.mobile,
-            fullname: profile.fullname,
-            profiles: user.profiles,
-            profile_type: profile.profile_type,
-            profile_pic: profile.profile_pic,
-            acceptTOS: user.acceptTOS,
-            acceptPP: user.acceptPP
-          };
-          // Sign token
-          jwt.sign(
-            payload,
-            keys.secretOrKey,
-            {
-              expiresIn: 31556926 // 1 year in seconds //parse from config
-            },
-            (err, token) => {
-              return resolve({
-                token: token,
+    User.findOne({ email: body.email, password: sha256(body.password) })
+      .then((user) => {
+        if (user) {
+          Profile.findOne({ email: body.email, user_id: user._id })
+            .then((profile) => {
+              // === ROLE-AWARE TOKENS (+ refresh) ===
+              const payload = buildClaims(user, profile);
+              signAccessToken(payload, (err, token) => {
+                if (err) return reject(err);
+                signRefreshToken(payload, (err2, refreshToken) => {
+                  if (err2) return reject(err2);
+                  return resolve({
+                    token,
+                    refreshToken,
+                    role: payload.role,
+                    permissions: payload.permissions,
+                  });
+                });
               });
-            }
-          );
-        }).catch((err) => {
-          reject(err);
-        })
-
-      }
-      else {
-        reject("Username and password don't match");
-      }
-    }).catch((err) => {
-      reject(err)
-    })
-
+            })
+            .catch((err) => reject(err));
+        } else {
+          reject("Username and password don't match");
+        }
+      })
+      .catch((err) => reject(err));
   });
-}
+};
+
 
 //Define User accept Legal Module
 // exports.acceptLegal = (body) => {
